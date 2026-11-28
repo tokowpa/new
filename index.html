@@ -1101,88 +1101,120 @@
           }
       }
 
-      function cetakRawBT(transaksi) {
-          const dataNota = buatDataESCPOS(transaksi);
-          let binary = '';
-          for (let i = 0; i < dataNota.length; i++) {
-              binary += String.fromCharCode(dataNota[i]);
-          }
-          const base64 = btoa(binary);
-          const intentUrl = `intent:base64,${base64}#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;`;
-          window.location.href = intentUrl;
-      }
-
       function buatDataESCPOS(transaksi) {
-          const encoder = new TextEncoder();
-          let commands = [];
-          function add(data) {
-              if (typeof data === 'string') commands.push(...encoder.encode(data));
-              else if (Array.isArray(data)) commands.push(...data);
-          }
+  const encoder = new TextEncoder();
+  let commands = [];
+  function add(data) {
+    if (typeof data === 'string') commands.push(...encoder.encode(data));
+    else if (Array.isArray(data)) commands.push(...data);
+  }
 
-          const sizeSetting = localStorage.getItem('printerSize') || '58';
-          const lebarKertas = sizeSetting === '80' ? 48 : 32;
-          const garisPutus = "-".repeat(lebarKertas);
+  const ESC = 0x1B;
+  const GS = 0x1D;
+  const NL = '\n';
 
-          function formatItem(item) {
-              let teksNama = `${item.nama} ${item.varian}`;
-              if (teksNama.length > lebarKertas) teksNama = teksNama.substring(0, lebarKertas);
+  // --- PENGATURAN POSISI KANAN ---
+  // 1) Left margin ESC/POS dalam satuan dot (1 mm ≈ 8 dot pada printer 203 dpi).
+  //    Contoh: 160 dot ≈ 20mm geser ke kanan (nL = 160 % 256, nH = Math.floor(160 / 256)).
+  const leftMarginDot = 160;
+  const nL = leftMarginDot % 256;
+  const nH = Math.floor(leftMarginDot / 256);
 
-              const hargaQty = `${item.qty} x ${formatRupiah(item.harga)}`;
-              const total = formatRupiah(item.harga * item.qty);
+  // 2) Kurangi lebar kolom teks agar tidak terpotong di sisi kanan kertas.
+  //    Misal kertas 80mm normalnya 48 karakter; jika digeser ke kanan, pakai lebar efektif lebih kecil (misal 28-32).
+  const sizeSetting = localStorage.getItem('printerSize') || '58';
+  const lebarDasar = sizeSetting === '80' ? 48 : 32;
+  const spasiKiri = sizeSetting === '80' ? 4 : 0; // opsional jika firmware mengabaikan GS L
+  const lebarKertas = Math.max(16, lebarDasar - spasiKiri - (sizeSetting === '80' ? 12 : 4));
+  const prefixSpasi = " ".repeat(spasiKiri);
+  const garisPutus = "-".repeat(lebarKertas);
 
-              let line1 = teksNama.padEnd(lebarKertas) + '\n';
-              const leftStr = "  " + hargaQty;
-              const rightStr = total;
-              let pad = lebarKertas - leftStr.length - rightStr.length;
-              if (pad < 1) pad = 1;
+  function baris(teks) {
+    return prefixSpasi + teks;
+  }
 
-              let line2 = leftStr + " ".repeat(pad) + rightStr + '\n';
-              return line1 + line2;
-          }
+  function formatItem(item) {
+    let teksNama = `${item.nama} ${item.varian}`.trim();
+    if (teksNama.length > lebarKertas) teksNama = teksNama.substring(0, lebarKertas);
 
-          const ESC = 0x1B; const GS = 0x1D; const NL = '\n';
-          add([ESC, 0x40]);
-          add([ESC, 0x61, 1]); add([ESC, 0x45, 1]); add([GS, 0x21, 0x11]);
-          add("Wpa Shop" + NL);
-          add([GS, 0x21, 0x0]); add([ESC, 0x45, 0]);
-          add("Jatisari Senori Tuban" + NL); add("Wa: 0852-3480-3820" + NL + NL);
-          add([ESC, 0x61, 0]);
-          add(`Tanggal  : ${transaksi.tanggal}` + NL); add(`Pelanggan: ${transaksi.namaPembeli}` + NL); add(garisPutus + NL);
-          for (const item of transaksi.detail) { add(formatItem(item)); }
-          add(garisPutus + NL);
+    const hargaQty = `${item.qty} x ${formatRupiah(item.harga)}`;
+    const total = formatRupiah(item.harga * item.qty);
 
-          add([ESC, 0x61, 2]);
-          add(`Total   : Rp ${transaksi.total}` + NL); add(`Bayar   : Rp ${transaksi.uang}` + NL); add(`Kembali : Rp ${transaksi.kembali}` + NL + NL);
+    let line1 = baris(teksNama.padEnd(lebarKertas)) + '\n';
 
-          add([ESC, 0x61, 1]); add("Terima kasih telah berbelanja!" + NL + NL + NL);
-          
-          const kodeAkses = localStorage.getItem('kodeAksesNota') || '';
-          if (kodeAkses.trim() !== "") {
-              add([ESC, 0x45, 1]);
-              add(`KODE AKSES: ${kodeAkses}` + NL);
-              add([ESC, 0x45, 0]);
-              add(NL);
-          }
-          
-          const qrData = "https://wpashop.com";
-          const qrDataLen = qrData.length + 3;
-          const pL = qrDataLen % 256;
-          const pH = Math.floor(qrDataLen / 256);
+    const leftStr = "  " + hargaQty;
+    const rightStr = total;
+    let pad = lebarKertas - leftStr.length - rightStr.length;
+    if (pad < 1) pad = 1;
 
-          add([ESC, 0x61, 1]); 
-          add([GS, (0x28), 0x6b, 0x04, 0x00, 0x31, 0x41, 0x30, 0x00]);
-          add([GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, 0x06]);
-          add([GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x30]);
-          add([GS, 0x28, 0x6b, pL, pH, 0x31, 0x50, 0x30]);
-          add(qrData);
-          add([GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30]);
-          
-          add(NL + "Kunjungi wpashop.com" + NL + NL);
-          add([GS, 0x56, 66, 0]);
+    let line2 = baris(leftStr + " ".repeat(pad) + rightStr) + '\n';
+    return line1 + line2;
+  }
 
-          return new Uint8Array(commands);
-      }
+  // Reset printer & set left margin
+  add([ESC, 0x40]);
+  add([GS, 0x4C, nL, nH]); // GS L nL nH -> Set left margin
+
+  // Header (rata tengah di dalam area cetak yang sudah bergeser)
+  add([ESC, 0x61, 1]);
+  add([ESC, 0x45, 1]);
+  add([GS, 0x21, 0x11]);
+  add(baris("Wpa Shop") + NL);
+  add([GS, 0x21, 0x0]);
+  add([ESC, 0x45, 0]);
+  add(baris("Jatisari Senori Tuban") + NL);
+  add(baris("Wa: 1234 1234 1234") + NL + NL);
+
+  // Info & daftar item
+  add([ESC, 0x61, 0]);
+  add(baris(`Tanggal  : ${transaksi.tanggal}`) + NL);
+  add(baris(`Pelanggan: ${transaksi.namaPembeli}`) + NL);
+  add(baris(garisPutus) + NL);
+  for (const item of transaksi.detail) {
+    add(formatItem(item));
+  }
+  add(baris(garisPutus) + NL);
+
+  // Ringkasan pembayaran (rata kanan di dalam area cetak)
+  add([ESC, 0x61, 2]);
+  add(baris(`Total   : Rp ${transaksi.total}`) + NL);
+  add(baris(`Bayar   : Rp ${transaksi.uang}`) + NL);
+  add(baris(`Kembali : Rp ${transaksi.kembali}`) + NL + NL);
+
+  // Footer
+  add([ESC, 0x61, 1]);
+  add(baris("Terima kasih telah berbelanja!") + NL + NL + NL);
+
+  if (getModeQrKodeAkses() === 'ya') {
+    const kodeAkses = localStorage.getItem('kodeAksesNota') || '';
+    if (kodeAkses.trim() !== "") {
+      add([ESC, 0x45, 1]);
+      add(baris(`KODE AKSES: ${kodeAkses}`) + NL);
+      add([ESC, 0x45, 0]);
+      add(NL);
+    }
+
+    const qrData = "https://toko.com";
+    const qrDataLen = qrData.length + 3;
+    const pL = qrDataLen % 256;
+    const pH = Math.floor(qrDataLen / 256);
+
+    add([ESC, 0x61, 1]);
+    add([GS, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x30, 0x00]);
+    add([GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, 0x06]);
+    add([GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x30]);
+    add([GS, 0x28, 0x6b, pL, pH, 0x31, 0x50, 0x30]);
+    add(qrData);
+    add([GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30]);
+
+    add(NL + baris("Kunjungi wpashop.com") + NL + NL);
+  }
+
+  add([GS, 0x4C, 0x00, 0x00]);
+  add([GS, 0x56, 66, 0]);
+
+  return new Uint8Array(commands);
+}
     </script>
     <script>
       if ('serviceWorker' in navigator) { window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(err => console.log('SW Error: ', err)); }); }
